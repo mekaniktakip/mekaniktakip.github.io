@@ -1229,13 +1229,6 @@ function renderOdemeOzet(filtered, topAlindi, topOdendi, topExtra, rf){
       <div style="font-size:11px;color:#888;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:6px;font-family:'Nunito',sans-serif;">Bu Ay Teklif</div>
       <div style="font-size:20px;font-weight:800;color:#111;font-family:'Nunito',sans-serif;">${m.buAyTeklif}</div>
     </div>
-    ${m.enBorcluFirma?`<div onclick="navTo('altYukDetay','${m.enBorcluFirma.replace(/'/g,"\\'")}')" style="grid-column:span 2;background:#F9F9F9;border-radius:14px;padding:14px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;box-shadow:0 4px 12px -6px rgba(0,0,0,0.08);">
-      <div>
-        <div style="font-size:11px;color:#888;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:4px;font-family:'Nunito',sans-serif;">En Çok Borçlu Olduğun Firma</div>
-        <div style="font-size:14px;font-weight:800;color:#111;font-family:'Nunito',sans-serif;">${m.enBorcluFirma}</div>
-      </div>
-      <div style="font-size:16px;font-weight:800;color:#DC2626;font-family:'Nunito',sans-serif;">${tl(m.enBorcluTutar)}</div>
-    </div>`:''}
   </div>`}`;
 }
 
