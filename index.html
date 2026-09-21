@@ -1177,15 +1177,22 @@ function renderAyarlar(){
 }
 
 
-function renderOdemeOzet(filtered, topAlindi, topOdendi, topExtra){
+function renderOdemeOzet(filtered, topAlindi, topOdendi, topExtra, rf){
   const m = getDashMetrics();
   const gizli = state.dashGizli;
-  const buAyPos = m.buAyKazanc>0, buAyZero = m.buAyKazanc===0;
+  const kazanc = topAlindi - topOdendi - topExtra;
+  const now = new Date();
+  const curYM = now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
+  const alindiAy = filtered.reduce((s,p)=>s+sumArr((p.musteriOdemeleri||[]).filter(o=>(o.tarih||'').slice(0,7)===curYM).map(o=>+o.miktar)),0);
+  const odendiAy = filtered.reduce((s,p)=>s+sumArr((p.altYukleniciler||[]).flatMap(a=>(a.odemeler||[]).filter(o=>(o.tarih||'').slice(0,7)===curYM).map(o=>+o.miktar))),0);
+  const buAyKazanc = alindiAy - odendiAy;
+  const buAyPos = buAyKazanc>0, buAyZero = buAyKazanc===0;
   const buAyChip = buAyZero
     ? `<div style="display:inline-flex;align-items:center;gap:4px;background:#F0F0F0;color:#888;font-size:11px;font-weight:700;padding:4px 10px;border-radius:20px;margin-top:12px;font-family:'Nunito',sans-serif;">Bu ay hareket yok</div>`
     : buAyPos
-      ? `<div style="display:inline-flex;align-items:center;gap:4px;background:rgba(5,150,105,0.10);color:#059669;font-size:11px;font-weight:700;padding:4px 10px;border-radius:20px;margin-top:12px;font-family:'Nunito',sans-serif;">✓ Bu ay +${tl(m.buAyKazanc)}</div>`
-      : `<div style="display:inline-flex;align-items:center;gap:4px;background:rgba(220,38,38,0.08);color:#DC2626;font-size:11px;font-weight:700;padding:4px 10px;border-radius:20px;margin-top:12px;font-family:'Nunito',sans-serif;">Bu ay ${tl(m.buAyKazanc)}</div>`;
+      ? `<div style="display:inline-flex;align-items:center;gap:4px;background:rgba(5,150,105,0.10);color:#059669;font-size:11px;font-weight:700;padding:4px 10px;border-radius:20px;margin-top:12px;font-family:'Nunito',sans-serif;">✓ Bu ay +${tl(buAyKazanc)}</div>`
+      : `<div style="display:inline-flex;align-items:center;gap:4px;background:rgba(220,38,38,0.08);color:#DC2626;font-size:11px;font-weight:700;padding:4px 10px;border-radius:20px;margin-top:12px;font-family:'Nunito',sans-serif;">Bu ay ${tl(buAyKazanc)}</div>`;
+  const scopeLabel = (rf.yil ? rf.yil : 'Tüm Yıllar') + ' Kazanç' + (rf.firma ? ` · ${rf.firma}` : '');
   return `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
     <div style="font-size:11px;font-weight:700;color:#999;text-transform:uppercase;letter-spacing:0.5px;font-family:'Nunito',sans-serif;">Özet</div>
     <button onclick="toggleDashGizli()" style="background:none;border:none;cursor:pointer;color:#999;font-size:12px;font-weight:700;font-family:'Nunito',sans-serif;display:flex;align-items:center;gap:4px;padding:4px;">
@@ -1197,12 +1204,23 @@ function renderOdemeOzet(filtered, topAlindi, topOdendi, topExtra){
     <div style="font-size:22px;margin-bottom:6px;">🔒</div>
     <div style="font-size:13px;color:#888;font-family:'Nunito',sans-serif;">Özet gizli — göstermek için dokun</div>
   </div>`:`
-  <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px;">
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:6px;">
     <div style="grid-column:span 2;background:linear-gradient(160deg,#E2E2E2,#C7C7C7);border-radius:16px;padding:20px;box-shadow:0 8px 20px -10px rgba(0,0,0,0.18);border:1px solid #EAEAEA;">
-      <div style="font-size:11px;color:#8A8A8A;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;font-family:'Nunito',sans-serif;">Bu Yıl Kazanç</div>
-      <div style="font-size:30px;font-weight:800;color:#111;letter-spacing:-0.5px;font-family:'Nunito',sans-serif;">${tl(m.kazanc)}</div>
+      <div style="font-size:11px;color:#8A8A8A;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;font-family:'Nunito',sans-serif;">${scopeLabel}</div>
+      <div style="font-size:30px;font-weight:800;color:#111;letter-spacing:-0.5px;font-family:'Nunito',sans-serif;">${tl(kazanc)}</div>
       ${buAyChip}
     </div>
+    <div style="background:#D1FAE5;border-radius:12px;padding:12px;box-shadow:0 4px 12px -6px rgba(0,0,0,0.08);">
+      <div style="font-size:10px;color:#065F46;font-weight:700;text-transform:uppercase;margin-bottom:4px;font-family:'Nunito',sans-serif;">Alınan</div>
+      <div style="font-size:18px;font-weight:800;color:#065F46;font-family:'Nunito',sans-serif;">${tl(topAlindi)}</div>
+    </div>
+    <div style="background:#FFF7ED;border-radius:12px;padding:12px;box-shadow:0 4px 12px -6px rgba(0,0,0,0.08);">
+      <div style="font-size:10px;color:#9A3412;font-weight:700;text-transform:uppercase;margin-bottom:4px;font-family:'Nunito',sans-serif;">Ödenen</div>
+      <div style="font-size:18px;font-weight:800;color:#9A3412;font-family:'Nunito',sans-serif;">${tl(topOdendi)}</div>
+    </div>
+  </div>
+  <div style="font-size:10px;font-weight:700;color:#AAA;text-transform:uppercase;letter-spacing:0.5px;margin:14px 0 8px;font-family:'Nunito',sans-serif;">Genel Durum</div>
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px;">
     <div style="background:#F9F9F9;border-radius:14px;padding:14px;box-shadow:0 4px 12px -6px rgba(0,0,0,0.08);">
       <div style="font-size:11px;color:#888;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:6px;font-family:'Nunito',sans-serif;">Açık İşler</div>
       <div style="font-size:20px;font-weight:800;color:#111;font-family:'Nunito',sans-serif;">${m.acikIsler}</div>
@@ -1218,21 +1236,6 @@ function renderOdemeOzet(filtered, topAlindi, topOdendi, topExtra){
       </div>
       <div style="font-size:16px;font-weight:800;color:#DC2626;font-family:'Nunito',sans-serif;">${tl(m.enBorcluTutar)}</div>
     </div>`:''}
-  </div>
-  <div style="font-size:10px;font-weight:700;color:#AAA;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;font-family:'Nunito',sans-serif;">Filtreye Göre</div>
-  <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:16px;">
-    <div style="background:#D1FAE5;border-radius:12px;padding:12px;box-shadow:0 4px 12px -6px rgba(0,0,0,0.08);">
-      <div style="font-size:10px;color:#065F46;font-weight:700;text-transform:uppercase;margin-bottom:4px;font-family:'Nunito',sans-serif;">Alınan</div>
-      <div style="font-size:18px;font-weight:800;color:#065F46;font-family:'Nunito',sans-serif;">${tl(topAlindi)}</div>
-    </div>
-    <div style="background:#FFF7ED;border-radius:12px;padding:12px;box-shadow:0 4px 12px -6px rgba(0,0,0,0.08);">
-      <div style="font-size:10px;color:#9A3412;font-weight:700;text-transform:uppercase;margin-bottom:4px;font-family:'Nunito',sans-serif;">Ödenen</div>
-      <div style="font-size:18px;font-weight:800;color:#9A3412;font-family:'Nunito',sans-serif;">${tl(topOdendi)}</div>
-    </div>
-    <div style="background:#111;border-radius:12px;padding:12px;box-shadow:0 4px 12px -6px rgba(0,0,0,0.15);">
-      <div style="font-size:10px;color:#888;font-weight:700;text-transform:uppercase;margin-bottom:4px;font-family:'Nunito',sans-serif;">Kazanç</div>
-      <div style="font-size:18px;font-weight:800;color:#fff;font-family:'Nunito',sans-serif;">${tl(topAlindi-topOdendi-topExtra)}</div>
-    </div>
   </div>`}`;
 }
 
@@ -1268,7 +1271,7 @@ function renderOdemeRapor(){
       </select>
     </div>
 
-    ${renderOdemeOzet(filtered, topAlindi, topOdendi, topExtra)}
+    ${renderOdemeOzet(filtered, topAlindi, topOdendi, topExtra, rf)}
 
     <div style="font-size:11px;font-weight:700;color:#999;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;font-family:'Nunito',sans-serif;">Ödemeler (${filtered.filter(p=>(p.musteriOdemeleri||[]).length>0).length} proje)</div>
     <div style="background:#F9F9F9;border-radius:14px;padding:4px 14px;margin-bottom:16px;">
