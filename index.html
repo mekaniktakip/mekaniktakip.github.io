@@ -232,6 +232,26 @@ const sumArr = a => (a||[]).reduce((s,x)=>s+(+x||0),0);
 const emptyState = (icon, msg) => `<div class="empty-state"><div class="empty-icon">${icon}</div><div class="empty-msg">${msg}</div></div>`;
 const MONTHS = ["Ocak","Şubat","Mart","Nisan","Mayıs","Haziran","Temmuz","Ağustos","Eylül","Ekim","Kasım","Aralık"];
 const YEARS = [2023,2024,2025,2026,2027];
+// Bir ödeme/tahsilat kaydının (tarih:"YYYY-MM-DD") verilen Yıl/Ay filtresine uyup uymadığını
+// PARANIN VERİLDİĞİ TARİHE göre kontrol eder — işin kendi yıl/ay'ına değil. yil/ay boşsa o alan
+// için filtre yok demektir. Tarihsiz bir kayıt, sadece hiç filtre yoksa (yil ve ay ikisi de boş) sayılır.
+const paymentTarihUyuyor = (tarih, yil, ay) => {
+  if(!yil && !ay) return true;
+  if(!tarih) return false;
+  const y = tarih.slice(0,4);
+  const ayAdi = MONTHS[(+tarih.slice(5,7))-1] || '';
+  if(yil && y!==String(yil)) return false;
+  if(ay && ayAdi!==ay) return false;
+  return true;
+};
+// Bir projenin KENDİ yıl/ay alanının (teklif verildiği/işin açıldığı dönem) verilen filtreye uyup
+// uymadığını kontrol eder — Açık İşler / Teklif sayısı gibi "işin ne zaman açıldığı" ile ilgili
+// metrikler için kullanılır (ödeme tarihiyle ilgisi yoktur).
+const projeTarihUyuyor = (p, yil, ay) => {
+  if(yil && +p.yil!==+yil) return false;
+  if(ay && p.ay!==ay) return false;
+  return true;
+};
 const TIPLER = ["Elektrik","Akustik","Asansör","Doğalgaz","Diğer"];
 const BELEDIYELER = ["Osmangazi","Nilüfer","Yıldırım","Gemlik","Mudanya","Kestel","Karacabey","İnegöl","Gürsu","Orhangazi","İznik","Yalova","İstanbul","Keles","Diğer"];
 const SINIFLAR = ["1","2","3A","3B","4A","4B","4C","5A","5B","5C","5D"];
@@ -1186,30 +1206,52 @@ function renderAyarlar(){
 }
 
 
+// Ödeme sayfasındaki Özet kartı ve PDF/Excel raporları için ortak hesaplama.
+// Kazanç/Alınan/Ödenen hesaplanırken PARANIN GERÇEKTEN VERİLDİĞİ tarih baz alınır
+// (işin teklif/başlangıç tarihi değil) — ör. iş 2025'te alınmış olsa bile ödeme
+// 2026'da alınmışsa o para 2026'nın kazancına yazılır. yil/ay boş geçilirse o alan
+// için filtre uygulanmaz (tüm zamanlar). Açık İşler / Teklif Sayısı ise işin kendi
+// yıl/ay'ına (verildiği döneme) göre hesaplanır — ödeme tarihiyle ilgisi yoktur.
+function odemeMetrikleriHesapla(hesapYil, hesapAy, firma){
+  let topAlindi=0, topOdendi=0, topExtra=0;
+  const kayitlar = [];
+  state.projects.forEach(p=>{
+    if(firma && p.isinSahibi!==firma) return;
+    (p.musteriOdemeleri||[]).forEach(o=>{
+      if(paymentTarihUyuyor(o.tarih, hesapYil, hesapAy)){
+        topAlindi += (+o.miktar||0);
+        kayitlar.push({proje:p, tip:'alinan', tarih:o.tarih||'', miktar:+o.miktar||0, ilgili:p.isinSahibi||''});
+      }
+    });
+    (p.altYukleniciler||[]).forEach(a=>{
+      (a.odemeler||[]).forEach(o=>{
+        if(paymentTarihUyuyor(o.tarih, hesapYil, hesapAy)){
+          topOdendi += (+o.miktar||0);
+          kayitlar.push({proje:p, tip:'odenen', tarih:o.tarih||'', miktar:+o.miktar||0, ilgili:a.firma||''});
+        }
+      });
+    });
+    // Extra giderlerin kendi tarihi yok — bu yüzden işin kendi yıl/ayına göre sayılır
+    if(projeTarihUyuyor(p, hesapYil, hesapAy)) topExtra += (p.extraGiderler||[]).reduce((s,g)=>s+(+g.miktar||0),0);
+  });
+  const kazanc = topAlindi - topOdendi - topExtra;
+  const scope = state.projects.filter(p=> projeTarihUyuyor(p, hesapYil, hesapAy) && (!firma || p.isinSahibi===firma));
+  const acikIsler = scope.filter(p=>p.durum==='onaylandi' && (p.hesapDurumu||'acik')==='acik').length;
+  const teklifSayisi = scope.length;
+  kayitlar.sort((a,b)=> a.tarih<b.tarih?1:(a.tarih>b.tarih?-1:0));
+  return {topAlindi, topOdendi, topExtra, kazanc, acikIsler, teklifSayisi, kayitlar};
+}
+
 function renderOdemeOzet(rf){
   const gizli = state.dashGizli;
   const now = new Date();
   const curYear = now.getFullYear();
   const curAy = MONTHS[now.getMonth()];
   const isDefault = !rf.yil && !rf.ay;
-
-  const scope = state.projects.filter(p=>{
-    if(isDefault){
-      if(+p.yil!==curYear || p.ay!==curAy) return false;
-    } else {
-      if(rf.yil && +p.yil!==+rf.yil) return false;
-      if(rf.ay && p.ay!==rf.ay) return false;
-    }
-    if(rf.firma && p.isinSahibi!==rf.firma) return false;
-    return true;
-  });
-
-  const topAlindi = scope.reduce((s,p)=>s+sumArr((p.musteriOdemeleri||[]).map(o=>+o.miktar)),0);
-  const topOdendi = scope.reduce((s,p)=>s+sumArr((p.altYukleniciler||[]).flatMap(a=>(a.odemeler||[]).map(o=>+o.miktar))),0);
-  const topExtra = scope.reduce((s,p)=>s+sumArr((p.extraGiderler||[]).map(g=>+g.miktar||0)),0);
-  const kazanc = topAlindi - topOdendi - topExtra;
-  const acikIsler = scope.filter(p=>p.durum==='onaylandi' && (p.hesapDurumu||'acik')==='acik').length;
-  const teklifSayisi = scope.length;
+  const hesapYil = isDefault ? String(curYear) : rf.yil;
+  const hesapAy = isDefault ? curAy : rf.ay;
+  const met = odemeMetrikleriHesapla(hesapYil, hesapAy, rf.firma);
+  const {topAlindi, topOdendi, topExtra, kazanc, acikIsler, teklifSayisi} = met;
 
   const donemAdi = (rf.ay ? rf.ay+' ' : '') + (rf.yil ? rf.yil : 'Tüm Yıllar');
   const scopeLabel = isDefault
@@ -1260,17 +1302,18 @@ function renderOdemeRapor(){
   const yillar = [...new Set(state.projects.map(p=>p.yil))].sort((a,b)=>b-a);
   const firmalar = [...new Set([...FIRMALAR,...(state.dinamikListe.isSahipleri||[])])].sort();
 
-  let filtered = state.projects.filter(p=>{
-    if(rf.yil && +p.yil!==+rf.yil) return false;
-    if(rf.ay && p.ay!==rf.ay) return false;
-    if(rf.firma && p.isinSahibi!==rf.firma) return false;
-    return true;
-  });
-
-  const odemeliProjeler = filtered.filter(p=>(p.musteriOdemeleri||[]).length>0).map(p=>{
-    const sonOdemeTarih = (p.musteriOdemeleri||[]).map(o=>o.tarih).filter(Boolean).sort().slice(-1)[0] || '';
-    return {p, sonOdemeTarih};
-  }).sort((a,b)=> (a.sonOdemeTarih < b.sonOdemeTarih ? 1 : a.sonOdemeTarih > b.sonOdemeTarih ? -1 : 0));
+  // Ödemeler listesi: PARANIN VERİLDİĞİ tarihe göre filtrelenir (işin kendi yıl/ayına göre
+  // değil) — ör. iş 2025'te teklif edilmiş olsa bile 2026'da alınan bir ödeme, Yıl=2026
+  // filtresinde bu projeyi (o ödemeyle birlikte) gösterir.
+  const odemeliProjeler = state.projects
+    .filter(p => !rf.firma || p.isinSahibi===rf.firma)
+    .map(p => ({p, odemeler:(p.musteriOdemeleri||[]).filter(o=>paymentTarihUyuyor(o.tarih, rf.yil, rf.ay))}))
+    .filter(({odemeler})=>odemeler.length>0)
+    .map(({p,odemeler})=>{
+      const sonOdemeTarih = odemeler.map(o=>o.tarih).filter(Boolean).sort().slice(-1)[0] || '';
+      return {p, odemeler, sonOdemeTarih};
+    })
+    .sort((a,b)=> (a.sonOdemeTarih < b.sonOdemeTarih ? 1 : a.sonOdemeTarih > b.sonOdemeTarih ? -1 : 0));
 
   return `<div style="background:#fff;min-height:calc(100vh - 122px);padding:16px;">
     <div style="font-size:11px;font-weight:700;color:#999;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;font-family:'Nunito',sans-serif;">Filtrele</div>
@@ -1293,8 +1336,8 @@ function renderOdemeRapor(){
 
     <div style="font-size:11px;font-weight:700;color:#999;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;font-family:'Nunito',sans-serif;">Ödemeler (${odemeliProjeler.length} proje)</div>
     <div style="background:#F9F9F9;border-radius:14px;padding:4px 14px;margin-bottom:16px;">
-      ${odemeliProjeler.map(({p})=>{
-        const total=sumArr((p.musteriOdemeleri||[]).map(o=>+o.miktar));
+      ${odemeliProjeler.map(({p,odemeler})=>{
+        const total=sumArr(odemeler.map(o=>+o.miktar));
         const altYukToplam = (p.altYukleniciler||[]).reduce((s,a)=>s+(+a.anlasilanFiyat||0)+(+a.tusFiyat||0)-(a.isKarsiligi?(+a.isKarsiligiFiyat||0):0),0);
         const altYukOdenen = (p.altYukleniciler||[]).reduce((s,a)=>s+sumArr((a.odemeler||[]).map(o=>+o.miktar)),0);
         const altYukKalan = altYukToplam - altYukOdenen;
@@ -1306,7 +1349,7 @@ function renderOdemeRapor(){
             <div style="font-size:11px;color:#999;">${p.isinSahibi||''} · ${p.ay||''} ${p.yil||''}</div></div>
             <div style="font-size:14px;font-weight:800;color:#065F46;">${tl(total)}</div>
           </div>
-          ${(p.musteriOdemeleri||[]).slice().sort((a,b)=>(a.tarih<b.tarih?1:a.tarih>b.tarih?-1:0)).map(o=>`<div style="font-size:11px;color:#6B7280;margin-top:3px;">→ ${o.tarih}: ${tl(o.miktar)} (${o.sekil||''})</div>`).join('')}
+          ${odemeler.slice().sort((a,b)=>(a.tarih<b.tarih?1:a.tarih>b.tarih?-1:0)).map(o=>`<div style="font-size:11px;color:#6B7280;margin-top:3px;">→ ${o.tarih}: ${tl(o.miktar)} (${o.sekil||''})</div>`).join('')}
           ${(altYukToplam>0||p.teklifFiyati)?`<div style="display:flex;gap:14px;font-size:11px;color:#999;margin-top:6px;padding-top:6px;border-top:1px solid #F0F0F0;flex-wrap:wrap;row-gap:4px;">
             ${altYukToplam>0?`<span>👷 Alt Yük: <b style="color:${altYukKalan>0?'#DC2626':'#065F46'};">${altYukKalan>0?tl(altYukKalan):tl(altYukOdenen)}</b> ${altYukKalan>0?'kalan':'ödendi'}</span>`:''}
             ${p.teklifFiyati?`<span>📈 Kazanç: <b style="color:${kazanc>=0?'#065F46':'#DC2626'};">${tl(kazanc)}</b></span>`:''}
@@ -1317,8 +1360,8 @@ function renderOdemeRapor(){
     </div>
 
     <div style="display:flex;gap:10px;padding-bottom:20px;">
-      <button onclick="raporCiktıSor('pdf')" style="flex:1;padding:14px;background:#111;color:#fff;border:none;border-radius:12px;font-size:14px;font-weight:800;font-family:'Nunito',sans-serif;cursor:pointer;">📄 PDF</button>
-      <button onclick="raporCiktıSor('excel')" style="flex:1;padding:14px;background:#fff;color:#111;border:2px solid #111;border-radius:12px;font-size:14px;font-weight:800;font-family:'Nunito',sans-serif;cursor:pointer;">📊 Excel</button>
+      <button onclick="odemeRaporCiktıSor('pdf')" style="flex:1;padding:14px;background:#111;color:#fff;border:none;border-radius:12px;font-size:14px;font-weight:800;font-family:'Nunito',sans-serif;cursor:pointer;">📄 PDF</button>
+      <button onclick="odemeRaporCiktıSor('excel')" style="flex:1;padding:14px;background:#fff;color:#111;border:2px solid #111;border-radius:12px;font-size:14px;font-weight:800;font-family:'Nunito',sans-serif;cursor:pointer;">📊 Excel</button>
     </div>
   </div>`;
 }
@@ -1795,14 +1838,25 @@ window.altFirmaSecimSec = (val) => {
 
 
 window.raporCiktıSor = (tip) => {
-  state.modal = {type:'raporListeOnay', tip};
+  state.modal = {type:'raporListeOnay', tip, kind:'teklif'};
+  render();
+};
+
+window.odemeRaporCiktıSor = (tip) => {
+  state.modal = {type:'raporListeOnay', tip, kind:'odeme'};
   render();
 };
 
 window.raporCiktiYap = (tip, listeDahil) => {
+  const kind = (state.modal && state.modal.kind) || 'teklif';
   state.modal = null;
-  if(tip === 'pdf') raporPDF(listeDahil);
-  else raporExcel(listeDahil);
+  if(kind==='odeme'){
+    if(tip === 'pdf') odemeRaporPDF(listeDahil);
+    else odemeRaporExcel(listeDahil);
+  } else {
+    if(tip === 'pdf') raporPDF(listeDahil);
+    else raporExcel(listeDahil);
+  }
 };
 
 window.setRaporFilter = (k, v) => { state.raporFilter[k] = v; render(); };
@@ -2016,6 +2070,232 @@ window.raporExcel = async (listeDahil=false) => {
   a.download = 'mekanik_rapor_'+new Date().toLocaleDateString('tr-TR').replace(/\./g,'-')+'.xlsx';
   a.click();
 };
+
+// ── ÖDEME SAYFASI PDF/EXCEL RAPORU ────────────────────────────────
+// Teklif Raporu'ndan (raporPDF/raporExcel) farklı olarak bu rapor işin durumunu
+// değil, PARA HAREKETLERİNİ (kazanç, alınan, ödenen — hepsi ödemenin gerçekten
+// yapıldığı tarihe göre) esas alır. Teklif listesi sadece "Teklif listesi eklensin
+// mi?" sorusuna Evet denirse ek bir sayfa/bölüm olarak eklenir.
+window.odemeRaporPDF = (listeDahil=false) => {
+  const rf = state.raporFilter || {};
+  const met = odemeMetrikleriHesapla(rf.yil, rf.ay, rf.firma);
+  const donemAdi = (rf.ay?rf.ay+' ':'') + (rf.yil?rf.yil:'Tüm Yıllar');
+  const gider = met.topOdendi + met.topExtra;
+
+  const odemeRows = met.kayitlar.map(k=>`
+    <tr>
+      <td>${k.tarih||'—'}</td>
+      <td>${k.tip==='alinan'?'Alınan':'Ödenen'}</td>
+      <td>${k.proje.isinAdi||'—'}</td>
+      <td>${k.tip==='alinan' ? (k.proje.isinSahibi||'—') : (k.ilgili||'—')}</td>
+      <td style="text-align:right">${tl(k.miktar)}</td>
+    </tr>`).join('');
+
+  let teklifSection = '';
+  if(listeDahil){
+    const labels={teklif:'Beklemede',onaylandi:'Onaylandı',iptal:'İptal'};
+    let ps = state.projects.filter(p=>{
+      if(rf.yil && +p.yil!==+rf.yil) return false;
+      if(rf.ay && p.ay!==rf.ay) return false;
+      if(rf.firma && p.isinSahibi!==rf.firma) return false;
+      return true;
+    }).sort((a,b)=>(+b.yil-+a.yil)||MONTHS.indexOf(b.ay)-MONTHS.indexOf(a.ay));
+    const rows = ps.map(p=>`
+      <tr>
+        <td>${p.isinAdi||'—'}</td>
+        <td>${p.isinSahibi||'—'}</td>
+        <td>${p.belediye||'—'}</td>
+        <td>${p.ay||''} ${p.yil||''}</td>
+        <td>${labels[p.durum]||'—'}</td>
+        <td style="text-align:right">${p.teklifFiyati?tl(p.teklifFiyati):'—'}</td>
+      </tr>`).join('');
+    teklifSection = `<h2 style="font-size:16px;margin:28px 0 12px;">Teklif Listesi (${ps.length})</h2>
+      <table><thead><tr><th>İş Adı</th><th>Mimar/Firma</th><th>Belediye</th><th>Tarih</th><th>Durum</th><th>Fiyat</th></tr></thead>
+      <tbody>${rows}</tbody></table>`;
+  }
+
+  const html = `<!DOCTYPE html><html><head><meta charset="UTF-8">
+    <title>Mekanik Takip - Ödeme Raporu</title>
+    <style>
+      body{font-family:Arial,sans-serif;padding:24px;color:#111;}
+      h1{font-size:20px;margin-bottom:4px;}
+      h2{font-size:16px;}
+      .sub{color:#666;font-size:13px;margin-bottom:20px;}
+      .ozet{display:flex;gap:16px;margin-bottom:24px;flex-wrap:wrap;}
+      .kart{background:#f5f5f5;border-radius:8px;padding:12px 16px;min-width:110px;}
+      .kart .n{font-size:22px;font-weight:700;}
+      .kart .l{font-size:11px;color:#666;text-transform:uppercase;}
+      table{width:100%;border-collapse:collapse;font-size:13px;margin-bottom:8px;}
+      th{background:#111;color:#fff;padding:8px 10px;text-align:left;}
+      td{padding:8px 10px;border-bottom:1px solid #eee;}
+      tr:nth-child(even) td{background:#fafafa;}
+      .geri-don-btn{position:sticky;top:0;display:inline-flex;align-items:center;gap:6px;background:#111;color:#fff;border:none;border-radius:10px;padding:12px 18px;font-size:15px;font-weight:700;font-family:Arial,sans-serif;cursor:pointer;margin-bottom:20px;}
+      @media print{.geri-don-btn{display:none;}}
+    </style></head><body>
+    <button class="geri-don-btn" onclick="window.close()">← Programa Dön</button>
+    <h1>Mekanik Takip - Ödeme Raporu</h1>
+    <div class="sub">Oluşturma tarihi: ${new Date().toLocaleDateString('tr-TR')} · ${donemAdi}${rf.firma?' · '+rf.firma:''}</div>
+    <div class="ozet">
+      <div class="kart" style="background:#D1FAE5"><div class="n" style="color:#065F46">${tl(met.kazanc)}</div><div class="l" style="color:#065F46">Kazanç</div></div>
+      <div class="kart" style="background:#FEE2E2"><div class="n" style="color:#991B1B">${tl(gider)}</div><div class="l" style="color:#991B1B">Gider</div></div>
+      <div class="kart"><div class="n">${tl(met.topAlindi)}</div><div class="l">Alınan</div></div>
+      <div class="kart"><div class="n">${met.teklifSayisi}</div><div class="l">Teklif Sayısı</div></div>
+    </div>
+    <h2>Ödemeler (${met.kayitlar.length} kayıt)</h2>
+    <table><thead><tr><th>Tarih</th><th>Tip</th><th>İş</th><th>Mimar/Firma</th><th>Tutar</th></tr></thead>
+    <tbody>${odemeRows || '<tr><td colspan="5" style="text-align:center;color:#999;">Kayıt yok</td></tr>'}</tbody></table>
+    ${teklifSection}
+    </body></html>`;
+
+  const w = window.open('', '_blank');
+  w.document.write(html);
+  w.document.close();
+  w.print();
+};
+
+window.odemeRaporExcel = async (listeDahil=false) => {
+  const rf = state.raporFilter || {};
+  const met = odemeMetrikleriHesapla(rf.yil, rf.ay, rf.firma);
+  const donemAdi = (rf.ay?rf.ay+' ':'') + (rf.yil?rf.yil:'Tüm Yıllar');
+  const gider = met.topOdendi + met.topExtra;
+
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'Mekanik Takip';
+  wb.created = new Date();
+
+  // ── ÖZET SAYFASI ──────────────────────────────────────────
+  const ws = wb.addWorksheet('Özet');
+  ws.columns = [{width:28},{width:22},{width:16},{width:16}];
+
+  ws.mergeCells('A1:D1');
+  const title = ws.getCell('A1');
+  title.value = 'MEKANİK TAKİP — ÖDEME RAPORU';
+  title.font = {bold:true, size:16, color:{argb:'FFFFFFFF'}, name:'Calibri'};
+  title.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FF000000'}};
+  title.alignment = {horizontal:'center', vertical:'middle'};
+  ws.getRow(1).height = 36;
+
+  ws.mergeCells('A2:D2');
+  const dateCell = ws.getCell('A2');
+  dateCell.value = 'Tarih: ' + new Date().toLocaleDateString('tr-TR') + '   |   Dönem: ' + donemAdi + (rf.firma?' · '+rf.firma:'');
+  dateCell.font = {size:10, color:{argb:'FF666666'}, name:'Calibri'};
+  dateCell.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FFF5F5F5'}};
+  dateCell.alignment = {horizontal:'center'};
+  ws.getRow(2).height = 20;
+
+  ws.addRow([]);
+
+  ws.mergeCells('A4:D4');
+  const secTitle = ws.getCell('A4');
+  secTitle.value = 'GENEL ÖZET';
+  secTitle.font = {bold:true, size:11, color:{argb:'FFFFFFFF'}, name:'Calibri'};
+  secTitle.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FF333333'}};
+  secTitle.alignment = {horizontal:'left', indent:1};
+  ws.getRow(4).height = 24;
+
+  const summaryData = [
+    ['Kazanç (₺)', met.kazanc.toLocaleString('tr-TR'), 'Gider (₺)', gider.toLocaleString('tr-TR')],
+    ['Alınan (₺)', met.topAlindi.toLocaleString('tr-TR'), 'Teklif Sayısı', met.teklifSayisi],
+  ];
+  const summaryColors = [
+    ['FF065F46','FFFFFFFF','FF991B1B','FFFFFFFF'],
+    ['FF1A1A1A','FFFFFFFF','FF1A1A1A','FFFFFFFF'],
+  ];
+  summaryData.forEach((row, ri) => {
+    const r = ws.addRow(row);
+    r.height = 28;
+    [0,1,2,3].forEach(ci => {
+      const cell = r.getCell(ci+1);
+      cell.fill = {type:'pattern', pattern:'solid', fgColor:{argb: ci<2?summaryColors[ri][0]:summaryColors[ri][2]}};
+      cell.font = {bold: ci%2===1, size:ci%2===1?14:10, color:{argb:'FFFFFFFF'}, name:'Calibri'};
+      cell.alignment = {horizontal: ci%2===0?'left':'right', vertical:'middle', indent:1};
+    });
+  });
+
+  // ── ÖDEMELER SAYFASI ──────────────────────────────────────────
+  const ows = wb.addWorksheet('Ödemeler');
+  ows.columns = [{width:14},{width:14},{width:36},{width:24},{width:16}];
+  const oHRow = ows.addRow(['Tarih','Tip','İş Adı','Mimar/Firma','Tutar (₺)']);
+  oHRow.height = 22;
+  oHRow.eachCell(cell => {
+    cell.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FF111111'}};
+    cell.font = {bold:true, size:10, color:{argb:'FFFFFFFF'}, name:'Calibri'};
+    cell.alignment = {horizontal:'center', vertical:'middle'};
+    cell.border = {bottom:{style:'thin', color:{argb:'FF444444'}}};
+  });
+  met.kayitlar.forEach((k,i)=>{
+    const row = ows.addRow([k.tarih||'', k.tip==='alinan'?'Alınan':'Ödenen', k.proje.isinAdi||'', k.tip==='alinan'?(k.proje.isinSahibi||''):(k.ilgili||''), k.miktar]);
+    row.height = 18;
+    const bg = i%2===0 ? 'FFFAFAFA' : 'FFFFFFFF';
+    row.eachCell(cell=>{ cell.fill = {type:'pattern', pattern:'solid', fgColor:{argb:bg}}; cell.font={size:10,name:'Calibri'}; cell.alignment={vertical:'middle'}; });
+    const tipCell = row.getCell(2);
+    if(k.tip==='alinan'){ tipCell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFD1FAE5'}}; tipCell.font={bold:true,size:10,color:{argb:'FF065F46'},name:'Calibri'}; }
+    else { tipCell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFEE2E2'}}; tipCell.font={bold:true,size:10,color:{argb:'FF991B1B'},name:'Calibri'}; }
+    row.getCell(5).numFmt = '#,##0';
+    row.getCell(5).alignment = {horizontal:'right'};
+  });
+  if(met.kayitlar.length===0){
+    const row = ows.addRow(['Bu dönemde ödeme kaydı yok','','','','']);
+    row.getCell(1).font = {italic:true, size:10, color:{argb:'FF999999'}, name:'Calibri'};
+  }
+
+  // ── TEKLİF LİSTESİ (opsiyonel) ──────────────────────────────────
+  if(listeDahil){
+    const labels={teklif:'Beklemede',onaylandi:'Onaylandı',iptal:'İptal'};
+    let ps = state.projects.filter(p=>{
+      if(rf.yil && +p.yil!==+rf.yil) return false;
+      if(rf.ay && p.ay!==rf.ay) return false;
+      if(rf.firma && p.isinSahibi!==rf.firma) return false;
+      return true;
+    }).sort((a,b)=>(+b.yil-+a.yil)||MONTHS.indexOf(b.ay)-MONTHS.indexOf(a.ay));
+
+    const headers = ['No','İş Adı','Mimar/Firma','Belediye','Yapı Sınıfı','Alan (m²)','Isıtma Türü','Tarih','Durum','Teklif (₺)'];
+    const listWs = wb.addWorksheet('Teklif Listesi');
+    listWs.columns = [
+      {width:6},{width:36},{width:22},{width:16},{width:12},
+      {width:10},{width:14},{width:14},{width:12},{width:16}
+    ];
+    const hRow = listWs.addRow(headers);
+    hRow.height = 22;
+    hRow.eachCell(cell => {
+      cell.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FF111111'}};
+      cell.font = {bold:true, size:10, color:{argb:'FFFFFFFF'}, name:'Calibri'};
+      cell.alignment = {horizontal:'center', vertical:'middle'};
+      cell.border = {bottom:{style:'thin', color:{argb:'FF444444'}}};
+    });
+    ps.forEach((p, i) => {
+      const row = listWs.addRow([
+        i+1, p.isinAdi||'', p.isinSahibi||'', p.belediye||'', p.yapiSinifi||'',
+        p.alan?+p.alan:'', p.isitma==='VAR'?p.isiitmaTuru:'Yok',
+        (p.gun?p.gun+' ':'')+(p.ay||'')+' '+(p.yil||''),
+        labels[p.durum]||'', p.teklifFiyati?+p.teklifFiyati:''
+      ]);
+      row.height = 18;
+      const bg = i%2===0 ? 'FFFAFAFA' : 'FFFFFFFF';
+      row.eachCell((cell,ci) => {
+        cell.fill = {type:'pattern', pattern:'solid', fgColor:{argb:bg}};
+        cell.font = {size:10, name:'Calibri'};
+        cell.alignment = {vertical:'middle'};
+      });
+      const durumCell = row.getCell(9);
+      if(p.durum==='onaylandi') { durumCell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFD1FAE5'}}; durumCell.font={bold:true,size:10,color:{argb:'FF065F46'},name:'Calibri'}; }
+      else if(p.durum==='teklif') { durumCell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFEF3C7'}}; durumCell.font={bold:true,size:10,color:{argb:'FF92400E'},name:'Calibri'}; }
+      else { durumCell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFEE2E2'}}; durumCell.font={bold:true,size:10,color:{argb:'FF991B1B'},name:'Calibri'}; }
+      row.getCell(10).numFmt = '#,##0';
+      row.getCell(10).alignment = {horizontal:'right'};
+    });
+  }
+
+  // İndir
+  const buf = await wb.xlsx.writeBuffer();
+  const blob = new Blob([buf], {type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'mekanik_odeme_raporu_'+new Date().toLocaleDateString('tr-TR').replace(/\./g,'-')+'.xlsx';
+  a.click();
+};
+
 window.toggleAccordion = (key) => {
   state.accordion[key] = !state.accordion[key];
   render();
