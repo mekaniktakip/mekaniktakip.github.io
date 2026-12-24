@@ -268,7 +268,7 @@ const ISITMA_T = ["Yerden","Radyatörlü","Klima","VRF","Karma"];
 let state = {
   dinamikListe: { isSahipleri:[], belediyeler:[], altFirmalar:[], altTipler:[] },
   user:null, loading:true, authLoading:true,
-  projects:[], view:'dash', selId:null,
+  projects:[], allProjects:[], ozetDetay:null, view:'dash', selId:null,
   filter:{yil:'',durum:'',q:'',alan:''},
   form:null, modal:null, tarihSecimAcik:false, navHistory:[], lastSavedProj:null, accordion:{}, raporFilter:{yil:'',ay:'',firma:'',durum:''}, detailMode:'teklif', online:navigator.onLine, dashGizli:true,
   loginEmail:'mekanik@ahmettatlimuhendislik.com', loginPass:'', loginErr:'', loginMode:'login'
@@ -372,7 +372,12 @@ let unsubProjects = null;
 function subscribeProjects(uid) {
   if(unsubProjects) unsubProjects();
   unsubProjects = db.collection('users').doc(uid).collection('projects').onSnapshot(snap => {
-    state.projects = snap.docs.map(d=>({id:d.id,...d.data()}));
+    // state.allProjects: Firestore'daki TÜM kayıtlar (silindi:true olanlar dahil) — sadece
+    // "Silinenler" ekranı bunu okur. state.projects ise uygulamanın geri kalanının (listeler,
+    // raporlar, özet kartları, dashboard) kullandığı, silinmiş kayıtları ELEYEN hâli — böylece
+    // Silinenler dışında hiçbir yerde ayrıca silindi-filtresi yazmaya gerek kalmaz.
+    state.allProjects = snap.docs.map(d=>({id:d.id,...d.data()}));
+    state.projects = state.allProjects.filter(p=>!p.silindi);
     render();
     maybeAutoBackup();
   }, err => {
@@ -383,6 +388,20 @@ function subscribeProjects(uid) {
 }
 async function saveProject(p) { await db.collection('users').doc(state.user.uid).collection('projects').doc(p.id).set(p); }
 async function delProject(id) { await db.collection('users').doc(state.user.uid).collection('projects').doc(id).delete(); }
+// "Silinenler" (çöp kutusu): bir işi silmek artık Firestore'dan KALICI silmiyor, sadece
+// silindi:true olarak işaretliyor — iş state.allProjects'te kalır ama state.projects'ten
+// (yani tüm listelerden/raporlardan) otomatik düşer. Gerçek/kalıcı silme sadece Silinenler
+// ekranındaki "Tümünü Kalıcı Olarak Sil" ile (delProject çağrısıyla) yapılır.
+async function projeSilindiYap(id) {
+  const p = (state.allProjects.length?state.allProjects:state.projects).find(x=>x.id===id);
+  if(!p) return;
+  await saveProject({...p, silindi:true, silinmeTarihi: todayStr()});
+}
+async function projeGeriGetir(id) {
+  const p = (state.allProjects.length?state.allProjects:state.projects).find(x=>x.id===id);
+  if(!p) return;
+  await saveProject({...p, silindi:false, silinmeTarihi:null});
+}
 
 
 async function loadDinamikListe(uid) {
@@ -407,7 +426,7 @@ auth.onAuthStateChanged( user => {
       loadDinamikListe(user.uid);
       idbGet('backupDir').then(h => { if(h){ backupDirHandle=h; state.backupDirName=h.name; render(); } });
     }
-    else { if(unsubProjects) unsubProjects(); state.projects=[]; }
+    else { if(unsubProjects) unsubProjects(); state.projects=[]; state.allProjects=[]; }
   } catch(e) {
     console.error('onAuthStateChanged handler error:', e);
     state.syncErr = 'Bir hata oluştu: ' + (e && e.message ? e.message : e);
@@ -481,6 +500,8 @@ function render() {
   else if(state.view==='list') content=renderList();
   else if(state.view==='detail') content=renderDetail();
   else if(state.view==='form') content=renderForm();
+  else if(state.view==='ozetDetay') content=renderOzetDetay();
+  else if(state.view==='silinenler') content=renderSilinenler();
   root.innerHTML=`
     <div class="app">
       <div class="topnav">
@@ -651,6 +672,58 @@ function renderProjCard(p){
       </div>
     </div>
     <button onclick="silOnay('${p.id}')" style="position:absolute;top:10px;right:10px;background:none;border:none;cursor:pointer;color:#DDD;font-size:18px;padding:4px;line-height:1;">🗑</button>
+  </div>`;
+}
+
+// Özet kartındaki (renderOdemeOzet) Alınan/Ödenen/Açık İşler/Teklif kutularına ve
+// Teklif Raporu'ndaki Teklif Sayıları kartlarına (Toplam/Onaylı/Bekleyen/İptal)
+// tıklandığında açılan ortak detay/liste ekranı.
+window.ozetDetayAc = (tip, yil, ay, firma, durum, durumBaslik, rfDurum) => {
+  state.ozetDetay = {tip, yil: yil||'', ay: ay||'', firma: firma||'', durum: durum||'', durumBaslik: durumBaslik||'', rfDurum: rfDurum||''};
+  navTo('ozetDetay');
+};
+function renderOzetDetay(){
+  const d = state.ozetDetay || {};
+  let list = [];
+  let baslik = '';
+  if(d.tip==='durum'){
+    list = state.projects.filter(p=>{
+      if(d.firma && p.isinSahibi!==d.firma) return false;
+      if(!projeTarihUyuyor(p, d.yil, d.ay)) return false;
+      if(d.rfDurum && p.durum!==d.rfDurum) return false;
+      if(d.durum==='bekleyen') return p.durum==='teklif';
+      if(d.durum==='toplam') return true;
+      return p.durum===d.durum; // 'onaylandi' | 'iptal'
+    });
+    baslik = d.durumBaslik || '';
+  } else {
+    const met = odemeMetrikleriHesapla(d.yil, d.ay, d.firma);
+    const map = {alinan: met.projelerAlinan, odenen: met.projelerOdenen, acik: met.projelerAcik, teklif: met.projelerTeklif};
+    list = map[d.tip] || [];
+    baslik = {alinan:'Alınan', odenen:'Ödenen (Gider)', acik:'Açık İşler', teklif:'Teklif'}[d.tip] || '';
+  }
+  const periyot = (d.ay?d.ay+' ':'') + (d.yil?d.yil:'Tüm Zamanlar');
+  return `<div class="view">
+    <div style="font-size:11px;font-weight:700;color:#999;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:2px;font-family:'Nunito',sans-serif;">${baslik}</div>
+    <div class="result-count">${periyot}${d.firma?' · '+d.firma:''} · ${list.length} iş</div>
+    ${list.length===0?emptyState('📭','Bu kapsamda iş bulunamadı'):list.map(renderProjCard).join('')}
+  </div>`;
+}
+
+function renderSilinenler(){
+  const list = (state.allProjects||[]).filter(p=>p.silindi).sort((a,b)=>(b.silinmeTarihi||'').localeCompare(a.silinmeTarihi||''));
+  return `<div style="background:#fff;min-height:calc(100vh - 122px);padding:16px;">
+    <div style="font-size:11px;font-weight:700;color:#999;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;font-family:'Nunito',sans-serif;">Silinenler (${list.length})</div>
+    <div style="font-size:12px;color:#999;margin-bottom:14px;font-family:'Nunito',sans-serif;line-height:1.5;">Sildiğin işler burada birikir, hiçbir yerden (listelerden, raporlardan) görünmezler ama kaybolmazlar. İstersen tek tek geri getirebilir, istersen arada toplu olarak kalıcı silebilirsin.</div>
+    ${list.length===0?emptyState('🗑️','Silinmiş iş yok'):''}
+    ${list.map(p=>`
+      <div class="card" style="position:relative;padding:12px 112px 12px 14px;">
+        <div style="font-weight:800;font-size:14px;color:#111;font-family:'Nunito',sans-serif;">${p.isinAdi||'—'}</div>
+        <div style="font-size:12px;color:#888;font-family:'Nunito',sans-serif;margin:4px 0;">${p.isinSahibi||''}${p.belediye?' · '+p.belediye:''}</div>
+        <div style="font-size:11px;color:#AAA;font-family:'Nunito',sans-serif;">Silinme: ${p.silinmeTarihi||'—'}</div>
+        <button onclick="projeGeriGetirVeRender('${p.id}')" style="position:absolute;top:12px;right:10px;background:#111;color:#fff;border:none;border-radius:10px;padding:8px 12px;font-size:12px;font-weight:700;font-family:'Nunito',sans-serif;cursor:pointer;white-space:nowrap;">↩ Geri Getir</button>
+      </div>`).join('')}
+    ${list.length>0?`<button onclick="silinenleriBosaltOnay()" style="width:100%;margin-top:10px;padding:14px;background:#fff;color:#DC2626;border:2px solid #FEE2E2;border-radius:12px;font-size:14px;font-weight:800;font-family:'Nunito',sans-serif;cursor:pointer;">🗑 Tümünü Kalıcı Olarak Sil</button>`:''}
   </div>`;
 }
 
@@ -1042,6 +1115,7 @@ function renderRapor(){
   // Filter projects
   let ps = state.projects.filter(p => {
     if(rf.yil && +p.yil !== +rf.yil) return false;
+    if(rf.ay && p.ay !== rf.ay) return false;
     if(rf.firma && p.isinSahibi !== rf.firma) return false;
     if(rf.durum && p.durum !== rf.durum) return false;
     return true;
@@ -1051,19 +1125,23 @@ function renderRapor(){
   const onaylandi = ps.filter(p=>p.durum==='onaylandi').length;
   const bekleyen = ps.filter(p=>p.durum==='teklif').length;
   const iptal = ps.filter(p=>p.durum==='iptal').length;
-  
+
   // Yıllara göre
   const yillar = [...new Set(state.projects.map(p=>p.yil))].sort((a,b)=>b-a);
   const raporYillar = [...new Set(ps.map(p=>p.yil))].sort((a,b)=>b-a);
 
   return `<div style="background:#fff;min-height:calc(100vh - 122px);padding:16px;">
-    
+
     <!-- Filtreler -->
     <div style="font-size:11px;font-weight:700;color:#999;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;font-family:'Nunito',sans-serif;">Filtrele</div>
     <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:16px;">
       <select onchange="setRaporFilter('yil',this.value)" style="width:100%;padding:10px 12px;border:1.5px solid #E0E0E0;border-radius:10px;font-size:14px;font-family:'Nunito',sans-serif;background:#fff;color:#111;outline:none;">
         <option value="">Tüm Yıllar</option>
         ${yillar.map(y=>`<option value="${y}" ${rf.yil==y?'selected':''}>${y}</option>`).join('')}
+      </select>
+      <select onchange="setRaporFilter('ay',this.value)" style="width:100%;padding:10px 12px;border:1.5px solid #E0E0E0;border-radius:10px;font-size:14px;font-family:'Nunito',sans-serif;background:#fff;color:#111;outline:none;">
+        <option value="">Tüm Aylar</option>
+        ${MONTHS.map(ay=>`<option value="${ay}" ${rf.ay===ay?'selected':''}>${ay}</option>`).join('')}
       </select>
       <select onchange="setRaporFilter('firma',this.value)" style="width:100%;padding:10px 12px;border:1.5px solid #E0E0E0;border-radius:10px;font-size:14px;font-family:'Nunito',sans-serif;background:#fff;color:#111;outline:none;">
         <option value="">Tüm Mimarlar / Firmalar</option>
@@ -1077,22 +1155,24 @@ function renderRapor(){
       </select>
     </div>
 
+    ${renderOdemeOzet(rf)}
+
     <!-- Özet Kartları -->
-    <div style="font-size:11px;font-weight:700;color:#999;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;font-family:'Nunito',sans-serif;">Genel Özet ${rf.yil||rf.firma||rf.durum?'(Filtrelenmiş)':''}</div>
+    <div style="font-size:11px;font-weight:700;color:#999;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:8px;font-family:'Nunito',sans-serif;">Teklif Sayıları ${rf.yil||rf.ay||rf.firma||rf.durum?'(Filtrelenmiş)':''}</div>
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:16px;">
-      <div style="background:#111;border-radius:12px;padding:14px;">
+      <div onclick="ozetDetayAc('durum','${rf.yil||''}','${rf.ay||''}','${(rf.firma||'').replace(/'/g,"\\'")}','toplam','Toplam','${rf.durum||''}')" style="background:#111;border-radius:12px;padding:14px;cursor:pointer;">
         <div style="font-size:10px;color:#888;font-weight:700;text-transform:uppercase;margin-bottom:4px;font-family:'Nunito',sans-serif;">Toplam</div>
         <div style="font-size:32px;font-weight:800;color:#fff;font-family:'Nunito',sans-serif;">${toplamTeklif}</div>
       </div>
-      <div style="background:#D1FAE5;border-radius:12px;padding:14px;">
+      <div onclick="ozetDetayAc('durum','${rf.yil||''}','${rf.ay||''}','${(rf.firma||'').replace(/'/g,"\\'")}','onaylandi','Onaylanan','${rf.durum||''}')" style="background:#D1FAE5;border-radius:12px;padding:14px;cursor:pointer;">
         <div style="font-size:10px;color:#065F46;font-weight:700;text-transform:uppercase;margin-bottom:4px;font-family:'Nunito',sans-serif;">Onaylanan</div>
         <div style="font-size:32px;font-weight:800;color:#065F46;font-family:'Nunito',sans-serif;">${onaylandi}</div>
       </div>
-      <div style="background:#FEF3C7;border-radius:12px;padding:14px;">
+      <div onclick="ozetDetayAc('durum','${rf.yil||''}','${rf.ay||''}','${(rf.firma||'').replace(/'/g,"\\'")}','bekleyen','Bekleyen','${rf.durum||''}')" style="background:#FEF3C7;border-radius:12px;padding:14px;cursor:pointer;">
         <div style="font-size:10px;color:#92400E;font-weight:700;text-transform:uppercase;margin-bottom:4px;font-family:'Nunito',sans-serif;">Bekleyen</div>
         <div style="font-size:32px;font-weight:800;color:#92400E;font-family:'Nunito',sans-serif;">${bekleyen}</div>
       </div>
-      <div style="background:#FEE2E2;border-radius:12px;padding:14px;">
+      <div onclick="ozetDetayAc('durum','${rf.yil||''}','${rf.ay||''}','${(rf.firma||'').replace(/'/g,"\\'")}','iptal','İptal','${rf.durum||''}')" style="background:#FEE2E2;border-radius:12px;padding:14px;cursor:pointer;">
         <div style="font-size:10px;color:#991B1B;font-weight:700;text-transform:uppercase;margin-bottom:4px;font-family:'Nunito',sans-serif;">İptal</div>
         <div style="font-size:32px;font-weight:800;color:#991B1B;font-family:'Nunito',sans-serif;">${iptal}</div>
       </div>
@@ -1146,8 +1226,12 @@ function renderAyarlar(){
         <span style="font-size:14px;font-weight:700;color:#111;font-family:'Nunito',sans-serif;">Teklif Raporları</span>
         <span style="color:#999;font-size:18px;">›</span>
       </div>
-      <div onclick="navTo('odemeRapor')" style="padding:14px 0;cursor:pointer;display:flex;justify-content:space-between;align-items:center;">
+      <div onclick="navTo('odemeRapor')" style="padding:14px 0;border-bottom:1px solid #F0F0F0;cursor:pointer;display:flex;justify-content:space-between;align-items:center;">
         <span style="font-size:14px;font-weight:700;color:#111;font-family:'Nunito',sans-serif;">Ödeme Raporları</span>
+        <span style="color:#999;font-size:18px;">›</span>
+      </div>
+      <div onclick="navTo('silinenler')" style="padding:14px 0;cursor:pointer;display:flex;justify-content:space-between;align-items:center;">
+        <span style="font-size:14px;font-weight:700;color:#111;font-family:'Nunito',sans-serif;display:flex;align-items:center;gap:6px;">🗑 Silinenler${(state.allProjects||[]).filter(p=>p.silindi).length>0?` <span style="background:#FEE2E2;color:#991B1B;border-radius:20px;padding:1px 8px;font-size:11px;font-weight:800;">${(state.allProjects||[]).filter(p=>p.silindi).length}</span>`:''}</span>
         <span style="color:#999;font-size:18px;">›</span>
       </div>
     </div>
@@ -1215,12 +1299,15 @@ function renderAyarlar(){
 function odemeMetrikleriHesapla(hesapYil, hesapAy, firma){
   let topAlindi=0, topOdendi=0, topExtra=0;
   const kayitlar = [];
+  const alinanMap = new Map();
+  const odenenMap = new Map();
   state.projects.forEach(p=>{
     if(firma && p.isinSahibi!==firma) return;
     (p.musteriOdemeleri||[]).forEach(o=>{
       if(paymentTarihUyuyor(o.tarih, hesapYil, hesapAy)){
         topAlindi += (+o.miktar||0);
         kayitlar.push({proje:p, tip:'alinan', tarih:o.tarih||'', miktar:+o.miktar||0, ilgili:p.isinSahibi||''});
+        alinanMap.set(p.id, p);
       }
     });
     (p.altYukleniciler||[]).forEach(a=>{
@@ -1228,18 +1315,30 @@ function odemeMetrikleriHesapla(hesapYil, hesapAy, firma){
         if(paymentTarihUyuyor(o.tarih, hesapYil, hesapAy)){
           topOdendi += (+o.miktar||0);
           kayitlar.push({proje:p, tip:'odenen', tarih:o.tarih||'', miktar:+o.miktar||0, ilgili:a.firma||''});
+          odenenMap.set(p.id, p);
         }
       });
     });
     // Extra giderlerin kendi tarihi yok — bu yüzden işin kendi yıl/ayına göre sayılır
-    if(projeTarihUyuyor(p, hesapYil, hesapAy)) topExtra += (p.extraGiderler||[]).reduce((s,g)=>s+(+g.miktar||0),0);
+    if(projeTarihUyuyor(p, hesapYil, hesapAy)){
+      const extraToplam = (p.extraGiderler||[]).reduce((s,g)=>s+(+g.miktar||0),0);
+      if(extraToplam>0){ topExtra += extraToplam; odenenMap.set(p.id, p); }
+    }
   });
   const kazanc = topAlindi - topOdendi - topExtra;
   const scope = state.projects.filter(p=> projeTarihUyuyor(p, hesapYil, hesapAy) && (!firma || p.isinSahibi===firma));
-  const acikIsler = scope.filter(p=>p.durum==='onaylandi' && (p.hesapDurumu||'acik')==='acik').length;
-  const teklifSayisi = scope.length;
+  const acikScope = scope.filter(p=>p.durum==='onaylandi' && (p.hesapDurumu||'acik')==='acik');
   kayitlar.sort((a,b)=> a.tarih<b.tarih?1:(a.tarih>b.tarih?-1:0));
-  return {topAlindi, topOdendi, topExtra, kazanc, acikIsler, teklifSayisi, kayitlar};
+  return {
+    topAlindi, topOdendi, topExtra, kazanc, kayitlar,
+    acikIsler: acikScope.length, teklifSayisi: scope.length,
+    // Kutuların tıklanınca açtığı listeler — proje bazında TEKİLLEŞTİRİLMİŞ (bir işte
+    // birden fazla alt yüklenici ödemesi olsa bile o iş listede sadece bir kere görünür).
+    projelerAlinan: [...alinanMap.values()],
+    projelerOdenen: [...odenenMap.values()],
+    projelerAcik: acikScope,
+    projelerTeklif: scope,
+  };
 }
 
 function renderOdemeOzet(rf){
@@ -1248,16 +1347,27 @@ function renderOdemeOzet(rf){
   const curYear = now.getFullYear();
   const curAy = MONTHS[now.getMonth()];
   const isDefault = !rf.yil && !rf.ay;
-  const hesapYil = isDefault ? String(curYear) : rf.yil;
-  const hesapAy = isDefault ? curAy : rf.ay;
+  // Tüm Yıllar/Tüm Aylar/Tüm Firma (isDefault) durumunda: Kazanç/Alınan/Ödenen/Açık İşler
+  // artık o ana dek TÜM ZAMANLARI kapsar (hesapYil/hesapAy boş bırakılarak elde edilir).
+  // "Teklif" kutusu ise ayrı bir hesapla SADECE BU AYA özel kalmaya devam eder (eskisi gibi).
+  const hesapYil = isDefault ? '' : rf.yil;
+  const hesapAy = isDefault ? '' : rf.ay;
   const met = odemeMetrikleriHesapla(hesapYil, hesapAy, rf.firma);
-  const {topAlindi, topOdendi, topExtra, kazanc, acikIsler, teklifSayisi} = met;
+  const { topAlindi, topOdendi, topExtra, kazanc, acikIsler } = met;
+  const teklifMet = isDefault ? odemeMetrikleriHesapla(String(curYear), curAy, rf.firma) : met;
+  const { teklifSayisi } = teklifMet;
+  const firmaEnc = (rf.firma||'').replace(/'/g,"\\'");
 
   const donemAdi = (rf.ay ? rf.ay+' ' : '') + (rf.yil ? rf.yil : 'Tüm Yıllar');
   const scopeLabel = isDefault
-    ? 'Aylık Kazanç' + (rf.firma ? ` · ${rf.firma}` : '')
+    ? 'Toplam Kazanç' + (rf.firma ? ` · ${rf.firma}` : '')
     : `${donemAdi} Kazanç` + (rf.firma ? ` · ${rf.firma}` : '');
   const teklifLabel = isDefault ? 'Bu Ay Teklif' : `${donemAdi} Teklif`;
+  // Her kutunun kendi tıklama hedefine gönderdiği yıl/ay: para ve açık-iş kutuları
+  // hesapYil/hesapAy'ı (isDefault'ta boş = tüm zamanlar), teklif kutusu ise kendi
+  // (gerekirse bu ayın) kapsamını kullanır.
+  const paraYil = hesapYil, paraAy = hesapAy;
+  const teklifYil = isDefault ? String(curYear) : rf.yil, teklifAy = isDefault ? curAy : rf.ay;
 
   return `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
     <div style="font-size:11px;font-weight:700;color:#999;text-transform:uppercase;letter-spacing:0.5px;font-family:'Nunito',sans-serif;">Özet</div>
@@ -1275,22 +1385,22 @@ function renderOdemeOzet(rf){
       <div style="font-size:11px;color:#8A8A8A;font-weight:700;text-transform:uppercase;letter-spacing:1px;margin-bottom:8px;font-family:'Nunito',sans-serif;">${scopeLabel}</div>
       <div style="font-size:30px;font-weight:800;color:#111;letter-spacing:-0.5px;font-family:'Nunito',sans-serif;">${tl(kazanc)}</div>
     </div>
-    <div style="background:#D1FAE5;border-radius:12px;padding:12px;box-shadow:0 4px 12px -6px rgba(0,0,0,0.08);">
+    <div onclick="ozetDetayAc('alinan','${paraYil}','${paraAy}','${firmaEnc}')" style="background:#D1FAE5;border-radius:12px;padding:12px;box-shadow:0 4px 12px -6px rgba(0,0,0,0.08);cursor:pointer;">
       <div style="font-size:10px;color:#065F46;font-weight:700;text-transform:uppercase;margin-bottom:4px;font-family:'Nunito',sans-serif;">Alınan</div>
       <div style="font-size:18px;font-weight:800;color:#065F46;font-family:'Nunito',sans-serif;">${tl(topAlindi)}</div>
     </div>
-    <div style="background:#FFF7ED;border-radius:12px;padding:12px;box-shadow:0 4px 12px -6px rgba(0,0,0,0.08);">
+    <div onclick="ozetDetayAc('odenen','${paraYil}','${paraAy}','${firmaEnc}')" style="background:#FFF7ED;border-radius:12px;padding:12px;box-shadow:0 4px 12px -6px rgba(0,0,0,0.08);cursor:pointer;">
       <div style="font-size:10px;color:#9A3412;font-weight:700;text-transform:uppercase;margin-bottom:4px;font-family:'Nunito',sans-serif;">Ödenen (Gider)</div>
       <div style="font-size:18px;font-weight:800;color:#9A3412;font-family:'Nunito',sans-serif;">${tl(topOdendi+topExtra)}</div>
     </div>
   </div>
-  <div style="font-size:10px;font-weight:700;color:#AAA;text-transform:uppercase;letter-spacing:0.5px;margin:14px 0 8px;font-family:'Nunito',sans-serif;">${isDefault?'Bu Ay':donemAdi}</div>
-  <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px;">
-    <div style="background:#F9F9F9;border-radius:14px;padding:14px;box-shadow:0 4px 12px -6px rgba(0,0,0,0.08);">
+  ${isDefault?'':`<div style="font-size:10px;font-weight:700;color:#AAA;text-transform:uppercase;letter-spacing:0.5px;margin:14px 0 8px;font-family:'Nunito',sans-serif;">${donemAdi}</div>`}
+  <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:16px;${isDefault?'margin-top:14px;':''}">
+    <div onclick="ozetDetayAc('acik','${paraYil}','${paraAy}','${firmaEnc}')" style="background:#F9F9F9;border-radius:14px;padding:14px;box-shadow:0 4px 12px -6px rgba(0,0,0,0.08);cursor:pointer;">
       <div style="font-size:11px;color:#888;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:6px;font-family:'Nunito',sans-serif;">Açık İşler</div>
       <div style="font-size:20px;font-weight:800;color:#111;font-family:'Nunito',sans-serif;">${acikIsler}</div>
     </div>
-    <div style="background:#F9F9F9;border-radius:14px;padding:14px;box-shadow:0 4px 12px -6px rgba(0,0,0,0.08);">
+    <div onclick="ozetDetayAc('teklif','${teklifYil}','${teklifAy}','${firmaEnc}')" style="background:#F9F9F9;border-radius:14px;padding:14px;box-shadow:0 4px 12px -6px rgba(0,0,0,0.08);cursor:pointer;">
       <div style="font-size:11px;color:#888;font-weight:700;text-transform:uppercase;letter-spacing:0.5px;margin-bottom:6px;font-family:'Nunito',sans-serif;">${teklifLabel}</div>
       <div style="font-size:20px;font-weight:800;color:#111;font-family:'Nunito',sans-serif;">${teklifSayisi}</div>
     </div>
@@ -1595,11 +1705,26 @@ function renderModal(){
         <div style="text-align:center;margin-bottom:20px;">
           <div style="font-size:36px;margin-bottom:12px;">🗑</div>
           <div style="font-size:16px;font-weight:800;color:#111;font-family:'Nunito',sans-serif;margin-bottom:8px;">Emin misiniz?</div>
-          <div style="font-size:14px;color:#888;font-family:'Nunito',sans-serif;">"${m.isim}" silinecek.<br>Bu işlem geri alınamaz.</div>
+          <div style="font-size:14px;color:#888;font-family:'Nunito',sans-serif;">"${m.isim}" Silinenler'e taşınacak.<br>İstersen Ayarlar > Silinenler'den geri getirebilirsin.</div>
         </div>
         <div style="display:flex;gap:10px;">
           <button onclick="closeModal()" style="flex:1;padding:14px;background:#F5F5F5;border:none;border-radius:12px;font-size:15px;font-weight:700;font-family:'Nunito',sans-serif;cursor:pointer;color:#555;">Vazgeç</button>
           <button onclick="doDeleteProject('${m.id}')" style="flex:1;padding:14px;background:#111;border:none;border-radius:12px;font-size:15px;font-weight:700;font-family:'Nunito',sans-serif;cursor:pointer;color:#fff;">Sil</button>
+        </div>
+      </div>
+    </div>`;
+  }
+  if(m?.type==='silinenleriBosaltOnay'){
+    return `<div class="modal-overlay" onclick="if(event.target===this)closeModal()">
+      <div class="modal-box" style="border-radius:16px 16px 0 0;padding:24px 20px 32px;">
+        <div style="text-align:center;margin-bottom:20px;">
+          <div style="font-size:36px;margin-bottom:12px;">⚠️</div>
+          <div style="font-size:16px;font-weight:800;color:#111;font-family:'Nunito',sans-serif;margin-bottom:8px;">Silinenler tamamen boşaltılsın mı?</div>
+          <div style="font-size:14px;color:#888;font-family:'Nunito',sans-serif;">Bu listedeki TÜM işler kalıcı olarak silinir.<br>Bu işlem geri alınamaz.</div>
+        </div>
+        <div style="display:flex;gap:10px;">
+          <button onclick="closeModal()" style="flex:1;padding:14px;background:#F5F5F5;border:none;border-radius:12px;font-size:15px;font-weight:700;font-family:'Nunito',sans-serif;cursor:pointer;color:#555;">Vazgeç</button>
+          <button onclick="silinenleriBosalt()" style="flex:1;padding:14px;background:#DC2626;border:none;border-radius:12px;font-size:15px;font-weight:700;font-family:'Nunito',sans-serif;cursor:pointer;color:#fff;">Tümünü Sil</button>
         </div>
       </div>
     </div>`;
@@ -1876,6 +2001,19 @@ window.raporPDF = (listeDahil=false) => {
   const bekle = ps.filter(p=>p.durum==='teklif').length;
   const iptal = ps.filter(p=>p.durum==='iptal').length;
 
+  // Kazanç/Gider/Alınan de artık Ödeme Raporu'ndaki gibi PARANIN VERİLDİĞİ tarihe
+  // göre hesaplanıyor (rf.durum bu hesaba katılmaz, Ödeme Raporu'nda da yok).
+  const met = odemeMetrikleriHesapla(rf.yil, rf.ay, rf.firma);
+  const gider = met.topOdendi + met.topExtra;
+  const odemeRows = met.kayitlar.map(k=>`
+    <tr>
+      <td>${k.tarih||'—'}</td>
+      <td>${k.tip==='alinan'?'Alınan':'Ödenen'}</td>
+      <td>${k.proje.isinAdi||'—'}</td>
+      <td>${k.tip==='alinan' ? (k.proje.isinSahibi||'—') : (k.ilgili||'—')}</td>
+      <td style="text-align:right">${tl(k.miktar)}</td>
+    </tr>`).join('');
+
   let rows = ps.map(p=>`
     <tr>
       <td>${p.isinAdi||'—'}</td>
@@ -1891,12 +2029,13 @@ window.raporPDF = (listeDahil=false) => {
     <style>
       body{font-family:Arial,sans-serif;padding:24px;color:#111;}
       h1{font-size:20px;margin-bottom:4px;}
+      h2{font-size:16px;}
       .sub{color:#666;font-size:13px;margin-bottom:20px;}
       .ozet{display:flex;gap:16px;margin-bottom:24px;flex-wrap:wrap;}
       .kart{background:#f5f5f5;border-radius:8px;padding:12px 16px;min-width:80px;}
       .kart .n{font-size:24px;font-weight:700;}
       .kart .l{font-size:11px;color:#666;text-transform:uppercase;}
-      table{width:100%;border-collapse:collapse;font-size:13px;}
+      table{width:100%;border-collapse:collapse;font-size:13px;margin-bottom:8px;}
       th{background:#111;color:#fff;padding:8px 10px;text-align:left;}
       td{padding:8px 10px;border-bottom:1px solid #eee;}
       tr:nth-child(even) td{background:#fafafa;}
@@ -1912,7 +2051,15 @@ window.raporPDF = (listeDahil=false) => {
       <div class="kart" style="background:#FEF3C7"><div class="n" style="color:#92400E">${bekle}</div><div class="l" style="color:#92400E">Bekleyen</div></div>
       <div class="kart" style="background:#FEE2E2"><div class="n" style="color:#991B1B">${iptal}</div><div class="l" style="color:#991B1B">İptal</div></div>
     </div>
-    ${listeDahil ? `<h2 style="font-size:16px;margin-bottom:12px;">Teklif Listesi</h2>
+    <div class="ozet">
+      <div class="kart" style="background:#D1FAE5"><div class="n" style="color:#065F46">${tl(met.kazanc)}</div><div class="l" style="color:#065F46">Kazanç</div></div>
+      <div class="kart" style="background:#FEE2E2"><div class="n" style="color:#991B1B">${tl(gider)}</div><div class="l" style="color:#991B1B">Gider</div></div>
+      <div class="kart"><div class="n">${tl(met.topAlindi)}</div><div class="l">Alınan</div></div>
+    </div>
+    <h2>Ödemeler (${met.kayitlar.length} kayıt)</h2>
+    <table><thead><tr><th>Tarih</th><th>Tip</th><th>İş</th><th>Mimar/Firma</th><th>Tutar</th></tr></thead>
+    <tbody>${odemeRows || '<tr><td colspan="5" style="text-align:center;color:#999;">Kayıt yok</td></tr>'}</tbody></table>
+    ${listeDahil ? `<h2 style="margin-top:28px;">Teklif Listesi</h2>
     <table><thead><tr><th>İş Adı</th><th>Mimar/Firma</th><th>Belediye</th><th>Tarih</th><th>Durum</th><th>Fiyat</th></tr></thead>
     <tbody>${rows}</tbody></table>` : ''}
     </body></html>`;
@@ -1938,6 +2085,10 @@ window.raporExcel = async (listeDahil=false) => {
   const bekle = ps.filter(p=>p.durum==='teklif').length;
   const iptal = ps.filter(p=>p.durum==='iptal').length;
   const toplamFiyat = ps.reduce((s,p)=>s+(+p.teklifFiyati||0),0);
+
+  // Kazanç/Gider/Alınan — Ödeme Raporu'ndaki gibi PARANIN VERİLDİĞİ tarihe göre
+  const met = odemeMetrikleriHesapla(rf.yil, rf.ay, rf.firma);
+  const gider = met.topOdendi + met.topExtra;
 
   const wb = new ExcelJS.Workbook();
   wb.creator = 'Mekanik Takip';
@@ -2006,7 +2157,53 @@ window.raporExcel = async (listeDahil=false) => {
     });
   });
 
+  // Kazanç / Gider / Alınan satırları (Ödeme Raporu'ndaki hesaplama ile aynı)
+  const finRow = ws.addRow(['Kazanç (₺)', met.kazanc.toLocaleString('tr-TR'), 'Gider (₺)', gider.toLocaleString('tr-TR')]);
+  finRow.height = 28;
+  [0,1,2,3].forEach(ci => {
+    const cell = finRow.getCell(ci+1);
+    const bg = ci<2 ? 'FF065F46' : 'FF991B1B';
+    cell.fill = {type:'pattern', pattern:'solid', fgColor:{argb:bg}};
+    cell.font = {bold: ci%2===1, size:ci%2===1?14:10, color:{argb:'FFFFFFFF'}, name:'Calibri'};
+    cell.alignment = {horizontal: ci%2===0?'left':'right', vertical:'middle', indent:1};
+  });
+  const alinanRow = ws.addRow(['Alınan (₺)', met.topAlindi.toLocaleString('tr-TR'), '', '']);
+  alinanRow.height = 28;
+  [0,1].forEach(ci => {
+    const cell = alinanRow.getCell(ci+1);
+    cell.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FF111111'}};
+    cell.font = {bold: ci===1, size:ci===1?14:10, color:{argb:'FFFFFFFF'}, name:'Calibri'};
+    cell.alignment = {horizontal: ci===0?'left':'right', vertical:'middle', indent:1};
+  });
+
   ws.addRow([]);
+
+  // ── ÖDEMELER SAYFASI ──────────────────────────────────────────
+  const ows = wb.addWorksheet('Ödemeler');
+  ows.columns = [{width:14},{width:14},{width:36},{width:24},{width:16}];
+  const oHRow = ows.addRow(['Tarih','Tip','İş Adı','Mimar/Firma','Tutar (₺)']);
+  oHRow.height = 22;
+  oHRow.eachCell(cell => {
+    cell.fill = {type:'pattern', pattern:'solid', fgColor:{argb:'FF111111'}};
+    cell.font = {bold:true, size:10, color:{argb:'FFFFFFFF'}, name:'Calibri'};
+    cell.alignment = {horizontal:'center', vertical:'middle'};
+    cell.border = {bottom:{style:'thin', color:{argb:'FF444444'}}};
+  });
+  met.kayitlar.forEach((k,i)=>{
+    const row = ows.addRow([k.tarih||'', k.tip==='alinan'?'Alınan':'Ödenen', k.proje.isinAdi||'', k.tip==='alinan'?(k.proje.isinSahibi||''):(k.ilgili||''), k.miktar]);
+    row.height = 18;
+    const bg = i%2===0 ? 'FFFAFAFA' : 'FFFFFFFF';
+    row.eachCell(cell=>{ cell.fill = {type:'pattern', pattern:'solid', fgColor:{argb:bg}}; cell.font={size:10,name:'Calibri'}; cell.alignment={vertical:'middle'}; });
+    const tipCell = row.getCell(2);
+    if(k.tip==='alinan'){ tipCell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFD1FAE5'}}; tipCell.font={bold:true,size:10,color:{argb:'FF065F46'},name:'Calibri'}; }
+    else { tipCell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFEE2E2'}}; tipCell.font={bold:true,size:10,color:{argb:'FF991B1B'},name:'Calibri'}; }
+    row.getCell(5).numFmt = '#,##0';
+    row.getCell(5).alignment = {horizontal:'right'};
+  });
+  if(met.kayitlar.length===0){
+    const row = ows.addRow(['Bu dönemde ödeme kaydı yok','','','','']);
+    row.getCell(1).font = {italic:true, size:10, color:{argb:'FF999999'}, name:'Calibri'};
+  }
 
   // ── TEKLİF LİSTESİ ──────────────────────────────────────────
   if(listeDahil && ps.length > 0) {
@@ -2431,7 +2628,15 @@ window.yeniTeklifOnayla=async(id)=>{
   showToast('İş onaylandı olarak işaretlendi ✓','success');
   render();
 };
-window.doDeleteProject=async id=>{state.modal=null;await delProject(id);if(state.view==='detail'){state.view='list';state.selId=null;}render();};
+window.doDeleteProject=async id=>{state.modal=null;await projeSilindiYap(id);if(state.view==='detail'){state.view='list';state.selId=null;}render();};
+window.projeGeriGetirVeRender=async id=>{await projeGeriGetir(id);render();};
+window.silinenleriBosaltOnay=()=>{state.modal={type:'silinenleriBosaltOnay'};render();};
+window.silinenleriBosalt=async()=>{
+  const list=(state.allProjects||[]).filter(p=>p.silindi);
+  state.modal=null;
+  for(const p of list){ await delProject(p.id); }
+  render();
+};
 
 
 window.openModal = (type, altId=null) => {
